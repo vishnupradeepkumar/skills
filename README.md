@@ -8,8 +8,31 @@ Personal agent skills by [@vishnupradeepkumar](https://github.com/vishnupradeepk
 
 ## Install
 
-Clone this repo and link or copy a skill into the shared agent skills folder that
-Orca and coding agents discover:
+### With `npx skills@latest add` (recommended)
+
+Install globally into `~/.agents/skills`, the shared folder Orca and universal
+agents discover:
+
+```sh
+npx skills@latest add vishnupradeepkumar/skills --skill swarm-orch --agent universal --global --yes
+```
+
+Install into the current project (`./.agents/skills`):
+
+```sh
+npx skills@latest add vishnupradeepkumar/skills --skill swarm-orch --agent universal --yes
+```
+
+Install to specific agents instead of the shared folder:
+
+```sh
+npx skills@latest add vishnupradeepkumar/skills --skill swarm-orch --agent claude-code,codex,antigravity --global --yes
+```
+
+Omit `--agent universal` to use the CLI's detected agents. Add `--copy` to copy
+files instead of symlinking, or `--no-lockfile` to skip writing a skills lockfile.
+
+### Manual clone
 
 ```sh
 git clone https://github.com/vishnupradeepkumar/skills.git ~/skills
@@ -37,6 +60,12 @@ Invoke the skill with a goal:
 
 ```text
 /swarm-orch revamp knowledge-graph with a swarm of 100+ subagents
+```
+
+Or generate an injectable prompt without installing:
+
+```sh
+npx skills@latest use vishnupradeepkumar/skills --skill swarm-orch
 ```
 
 Or inject the kickoff prompt with the skill loaded:
