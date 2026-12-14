@@ -38,6 +38,46 @@ npx skills@latest add vishnupradeepkumar/skills --skill swarm-orch --agent claud
 Omit `--agent universal` to use the CLI's detected agents. Add `--copy` to copy
 files instead of symlinking, or `--no-lockfile` to skip writing a skills lockfile.
 
+### Windows (PowerShell or Command Prompt)
+
+1. Install Node.js LTS from <https://nodejs.org> if `node` and `npx` are not
+   already available (`node -v`, `npx -v`).
+2. Install the skill in PowerShell or Command Prompt:
+
+   ```powershell
+   npx skills@latest add vishnupradeepkumar/skills --skill swarm-orch --agent universal --global --yes
+   ```
+
+   This installs to `%USERPROFILE%\.agents\skills\swarm-orch`, the shared skills
+   folder Orca reads. For an interactive install (choose the skill and agents),
+   run:
+
+   ```powershell
+   npx skills@latest add vishnupradeepkumar/skills
+   ```
+
+3. Confirm Orca discovers it in PowerShell:
+
+   ```powershell
+   orca skills installed | Select-String swarm-orch
+   ```
+
+   In Command Prompt, use:
+
+   ```cmd
+   orca skills installed | findstr swarm-orch
+   ```
+
+Notes for Windows:
+
+- If PowerShell blocks `npx` with a script execution error (`npx.ps1` is not
+  allowed by the execution policy), run `npx.cmd skills@latest add ...` instead,
+  or run the command from Command Prompt.
+- In WSL, run the normal command inside the WSL shell where Orca's CLI and
+  skills folder live.
+
+### Verify installation
+
 Confirm Orca discovers it:
 
 ```sh
