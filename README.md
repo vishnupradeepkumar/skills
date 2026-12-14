@@ -8,22 +8,28 @@ Personal agent skills by [@vishnupradeepkumar](https://github.com/vishnupradeepk
 
 ## Install
 
-### With `npx skills@latest add` (recommended)
+Install with the `skills` CLI:
 
-Install globally into `~/.agents/skills`, the shared folder Orca and universal
-agents discover:
+```sh
+npx skills@latest add vishnupradeepkumar/skills
+```
+
+Pick `swarm-orch` and the agents to install it to when prompted.
+
+To install non-interactively into `~/.agents/skills`, the shared folder Orca
+discovers:
 
 ```sh
 npx skills@latest add vishnupradeepkumar/skills --skill swarm-orch --agent universal --global --yes
 ```
 
-Install into the current project (`./.agents/skills`):
+To install into the current project (`./.agents/skills`):
 
 ```sh
 npx skills@latest add vishnupradeepkumar/skills --skill swarm-orch --agent universal --yes
 ```
 
-Install to specific agents instead of the shared folder:
+To install to specific agents instead of the shared folder:
 
 ```sh
 npx skills@latest add vishnupradeepkumar/skills --skill swarm-orch --agent claude-code,codex,antigravity --global --yes
@@ -31,20 +37,6 @@ npx skills@latest add vishnupradeepkumar/skills --skill swarm-orch --agent claud
 
 Omit `--agent universal` to use the CLI's detected agents. Add `--copy` to copy
 files instead of symlinking, or `--no-lockfile` to skip writing a skills lockfile.
-
-### Manual clone
-
-```sh
-git clone https://github.com/vishnupradeepkumar/skills.git ~/skills
-ln -sfn ~/skills/swarm-orch ~/.agents/skills/swarm-orch
-```
-
-Or install it for one project only:
-
-```sh
-mkdir -p .agents/skills
-cp -R ~/skills/swarm-orch .agents/skills/swarm-orch
-```
 
 Confirm Orca discovers it:
 
