@@ -112,3 +112,15 @@ python3 ~/.agents/skills/video-explainer/scripts/review_visual_regression.py \
 - **Hierarchy & Legibility:** Active focal point pops immediately; background context is dimmed/blurred; text and zoomed UI details are crisp and readable at mobile size; captions never overlap key visuals or graphics.
 - **Isometric & Art Direction Consistency:** Uniform `30°` / orthographic angle, consistent light direction, stroke weights, and locked palette across every chapter stitched from parallel workers.
 - **Story, Metrics & CTA Punch:** Hook grabs attention in the opening window; metrics finale is clear, credible, and tied to a strong "why it matters" pitch; CTA is singular and unmistakable; thumbnail communicates value before play is pressed.
+
+---
+
+## Mandatory Before/After Execution Telemetry
+
+Record timing and token usage around every run using [scripts/run_telemetry.py](../scripts/run_telemetry.py):
+
+1. **Before Phase 0:** Run `run_telemetry.py start --file ./reviews/telemetry.json --title "<Title>" --mode <mode>` (pass `--before-input-tokens` / `--before-output-tokens` / `--before-cached-tokens` if the host exposes pre-run session totals).
+2. **Per Phase & Worker:** Wrap phases with `phase-start` / `phase-end` and log every parallel worker or reviewer with `record-worker --orca-dispatch <dispatch_id>` (auto-extracts duration/tokens/cost from `orca orchestration worker-show --json --full` when present, or accepts explicit flags).
+3. **After Phase 5:** Run `run_telemetry.py finish --file ./reviews/telemetry.json --md ./reviews/telemetry_report.md --video ./out/master_16x9.mp4`.
+4. **Honesty Rule:** Never estimate or fabricate token numbers. If a worker/host does not expose token counts, leave them `null` so the report prints `unreported` alongside exact measured wall-clock durations and parallel time saved.
+5. **Final Delivery:** Include the **Before vs. After Summary** table (UTC timestamps, wall-clock duration, input/output/cached/total tokens, worker compute time saved via parallelism, and totals by model) in the final user report.

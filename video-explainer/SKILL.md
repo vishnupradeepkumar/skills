@@ -36,13 +36,19 @@ Load only the reference files needed for the active phase:
 4. **Broadcast audio targets:** VO sits at **-6 dB to -3 dB peak** with presence EQ; tactile SFX (whooshes, clicks, pops, risers) at **-18 dB to -24 dB**; non-lyrical ambient/rhythmic bed sidechain-ducked to **-28 dB to -35 dB** under speech.
 5. **Metrics & "Why" Finale:** Every video closes with concrete proof metrics, a crisp "why this matters" pitch, a 1-sentence core takeaway, and one unmistakable CTA.
 6. **Three-Reviewer Release Gate:** No video ships until **Voice-to-Captions**, **Visual Regression**, and **Visual Direction** reviewers all pass.
+7. **Before/After Execution Telemetry:** Always capture a **before** snapshot (`scripts/run_telemetry.py start`) before Phase 0 and an **after** snapshot (`scripts/run_telemetry.py finish`) after Phase 5, and include the Before/After **time duration** and **token stats** table (wall-clock, per-phase, per-worker, and per-model; never invent missing counters—report `unreported` if a runtime does not expose tokens) in the final delivery report.
 
 ---
 
 ## 6-Phase Divide-and-Conquer Pipeline
 
 ### Phase 0 — Research, Capture Primitives & Creative Contract
-Research the subject (codebase, product, docs, proof metrics), capture real product assets using only the needed composable primitives in [primitives/README.md](./primitives/README.md) (`browser` via `ardia` CLI / `orca browser`, `terminal`, `computer-use` via `orca computer`, `screen-record` via `screencapture`/`ffmpeg`, `media-and-3d`) into `assets/manifest.json`, and lock three shared contract files in `<project>/contracts/` before fanning out (see [references/contracts-schema.md](./references/contracts-schema.md)):
+First, start the **before-execution telemetry baseline** (wall-clock + initial token counters if available):
+```bash
+python3 ~/.agents/skills/video-explainer/scripts/run_telemetry.py start \
+  --file ./reviews/telemetry.json --title "<Title>" --mode <explainer|launch|hybrid>
+```
+Then research the subject (codebase, product, docs, proof metrics), capture real product assets using only the needed composable primitives in [primitives/README.md](./primitives/README.md) (`browser` via `ardia` CLI / `orca browser`, `terminal`, `computer-use` via `orca computer`, `screen-record` via `screencapture`/`ffmpeg`, `media-and-3d`) into `assets/manifest.json`, and lock three shared contract files in `<project>/contracts/` before fanning out (see [references/contracts-schema.md](./references/contracts-schema.md)):
 - `brief.json` — mode (`explainer` | `launch` | `hybrid`), audience, core thesis (under 30s), proof metrics, "why" pitch, single CTA, target deliverables (`16:9` master + thumbnail + `.srt` always; add `9:16`, `1:1`/`4:5`, and burned-in silent-autoplay captions for `launch`/`hybrid` or when requested).
 - `design_tokens.json` — locked palette (`primary`, `accent`, `neutrals[2..3]`, `bg_light`, `bg_dark`), font stack, stroke width, isometric camera angle (`30°` / `35.264°` true ortho), safe margins per aspect ratio.
 - `storyboard.json` — ordered chapters (3–5 mental buckets), story beats, visual mode per beat (`isometric` | `ui_stage` | `node_arc` | `kinetic_type` | `split_compare` | `metrics_cta` | `character`), pattern-interrupt cadence, and open loops.
@@ -106,6 +112,13 @@ Launch all three reviewers in parallel against `./out/` (use cross-model review:
 
 If any reviewer flags a `BLOCKER`, route the targeted fix to the owning worker, re-render only what changed, and re-run the failing reviewer(s) until all three return `PASS`.
 
+Once all three reviewers pass, record the **after-execution telemetry** and include the generated Before/After duration & token summary table in your final reply:
+```bash
+python3 ~/.agents/skills/video-explainer/scripts/run_telemetry.py finish \
+  --file ./reviews/telemetry.json --md ./reviews/telemetry_report.md \
+  --video ./out/master_16x9.mp4
+```
+
 ---
 
 ## Bundled Scripts (Zero-Dependency on macOS/Linux)
@@ -114,3 +127,4 @@ All scripts run on Node 22+/26+ and Python 3 + `ffmpeg`/`ffprobe` + Chrome (no `
 - [scripts/audio_pipeline.py](./scripts/audio_pipeline.py) — VO EQ/compression/loudnorm, `silencedetect` pause & WPM timeline builder, procedural tactile SFX + sidechain-ducked ambient bed mixer, and loudness verification.
 - [scripts/review_voice_captions.py](./scripts/review_voice_captions.py) — Automated Voice-to-Captions & Audio QA checker (SRT validation, WPM/pause compliance, loudness audit, optional Whisper transcript diff).
 - [scripts/review_visual_regression.py](./scripts/review_visual_regression.py) — Automated Visual Regression QA checker (A/V parity, black/frozen frames, motion cadence, contact sheet + 1:1 crops, baseline keyframe diff).
+- [scripts/run_telemetry.py](./scripts/run_telemetry.py) — Before/After wall-clock duration and token-usage tracker across phases, Orca workers (`--orca-dispatch`), and models; emits `reviews/telemetry.json` and `reviews/telemetry_report.md`.
