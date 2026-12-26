@@ -5,6 +5,7 @@ Personal agent skills by [@vishnupradeepkumar](https://github.com/vishnupradeepk
 | Skill | What it does |
 | --- | --- |
 | [swarm-orch](swarm-orch/SKILL.md) | Orchestrate a 100+ worker Orca swarm: role-based model routing, live model discovery from Orca, early human-input gates, supervised task DAGs, review gates, and evidence-based reporting. |
+| [video-explainer](video-explainer/SKILL.md) | Create broadcast-grade explainer and product launch videos (1080p/4K MP4 with natural English VO, captions, isometric 2.5D/3D & Emil Kowalski UI motion, composable capture primitives, multi-model parallel execution, and 3-reviewer release gates). |
 
 ## Install
 
@@ -145,6 +146,11 @@ snapshot table (Orca 1.4.308, 2026-12-14) is only a naming hint.
 ```text
 .
 ├── README.md
-└── swarm-orch/
-    └── SKILL.md
+├── swarm-orch/
+│   └── SKILL.md
+└── video-explainer/
+    ├── SKILL.md
+    ├── primitives/
+    ├── references/
+    └── scripts/
 ```
