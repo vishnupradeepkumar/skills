@@ -81,13 +81,15 @@ Every reviewer writes a structured JSON report into `reviews/<reviewer>.json` (`
 python3 ~/.agents/skills/video-explainer/scripts/review_voice_captions.py \
   --video ./out/master_16x9.mp4 --srt ./out/captions.srt \
   --timeline ./contracts/vo_timeline.json --script ./contracts/script.md \
+  --vo-stem ./build/audio/vo_polished.wav \
+  [--forbid-terms "term1,term2"] [--whisper] \
   --mode <explainer|launch|hybrid> --out ./reviews/voice_captions.json
 ```
 **Pass Criteria (FAIL on any violation):**
-- **Caption Accuracy & Sync:** Zero missing/garbled words vs. spoken script; caption cues aligned within `±100ms` of `vo_timeline.json` speech starts; max `2 lines`, `<= 38 chars/line`; no lingering captions across silent transitions (`> 0.35s` past speech end).
+- **Caption Accuracy, Forbidden Terms & Sync:** Zero missing/extra words vs. `--script` (script markup stripped automatically); zero `--forbid-terms` hits in script or SRT; caption cues aligned within `±100ms` of `vo_timeline.json` speech starts; max `2 lines`, `<= 38 chars/line`; no lingering captions across silent transitions (`> 0.35s` past speech end).
 - **WPM & Natural Delivery:** Standard beats within `140–160 WPM` (`130–150` launch); dense technical/metric beats within `120–135 WPM`. Conversational phrasing, active voice, no stiff jargon walls.
 - **Pause Discipline:** Clause pauses `0.20–0.55s` (target `0.3–0.5s`); major transition / rhetorical-question pauses `0.75–1.30s` (target `0.8–1.2s`).
-- **Audio Mix Compliance:** Master true peak `<= -1.0 dBTP` (no clipping); VO peak cleanly in `-6 dB` to `-3 dB` range (`-16` to `-13 LUFS`); SFX subtle (`-18` to `-24 dB`); bed ducked cleanly (`-28` to `-35 dB` under speech) with zero jarring pumping or dead drop-outs.
+- **Audio Mix Compliance (enforced as automated blockers):** Integrated loudness in `-16.0` to `-13.0 LUFS`; master peak in `-6.0` to `-1.0 dBTP` (zero clipping); optional `--vo-stem` peak strictly in `-6.0` to `-3.0 dB`; SFX subtle (`-18` to `-24 dB`); bed ducked cleanly (`-28` to `-35 dB` under speech) with zero jarring pumping or dead drop-outs.
 
 ### Reviewer 2: Visual Regression & Technical QA Reviewer
 **Run tool first:**
@@ -120,7 +122,7 @@ python3 ~/.agents/skills/video-explainer/scripts/review_visual_regression.py \
 Record timing and token usage around every run using [scripts/run_telemetry.py](../scripts/run_telemetry.py):
 
 1. **Before Phase 0:** Run `run_telemetry.py start --file ./reviews/telemetry.json --title "<Title>" --mode <mode>` (pass `--before-input-tokens` / `--before-output-tokens` / `--before-cached-tokens` if the host exposes pre-run session totals).
-2. **Per Phase & Worker:** Wrap phases with `phase-start` / `phase-end` and log every parallel worker or reviewer with `record-worker --orca-dispatch <dispatch_id>` (auto-extracts duration/tokens/cost from `orca orchestration worker-show --json --full` when present, or accepts explicit flags).
+2. **Per Phase & Worker:** Wrap phases with `phase-start` / `phase-end` and log every parallel worker or reviewer with `record-worker --orca-dispatch <dispatch_id>` (auto-extracts duration/tokens/cost from `orca orchestration worker-show --json --full`, falling back to `dispatch-show` and `(completed_at - dispatched_at)` ISO timestamp math whenever explicit duration fields are absent, or accepts explicit flags).
 3. **After Phase 5:** Run `run_telemetry.py finish --file ./reviews/telemetry.json --md ./reviews/telemetry_report.md --video ./out/master_16x9.mp4`.
 4. **Honesty Rule:** Never estimate or fabricate token numbers. If a worker/host does not expose token counts, leave them `null` so the report prints `unreported` alongside exact measured wall-clock durations and parallel time saved.
 5. **Final Delivery:** Include the **Before vs. After Summary** table (UTC timestamps, wall-clock duration, input/output/cached/total tokens, worker compute time saved via parallelism, and totals by model) in the final user report.

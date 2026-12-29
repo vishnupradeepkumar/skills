@@ -4,11 +4,11 @@
  * Uses native Node 22+/26+ WebSocket + fetch + local HTTP server (no puppeteer needed).
  *
  * Usage:
- *   # Fast contact-sheet audit (~3s):
- *   node render_cdp.mjs --html ./scene.html --audit 1.5,8.0,16.0,25.0 --out ./build/audit.jpg
+ *   # Fast contact-sheet audit (~3s) with optional caption-safe band gate:
+ *   node render_cdp.mjs --html ./scene.html --audit 1.5,8.0,16.0,25.0 [--check-safe-y 854] --out ./build/audit.jpg
  *
- *   # High-contrast PNG thumbnail:
- *   node render_cdp.mjs --html ./scene.html --thumb 2.5 --out ./out/thumbnail.png
+ *   # High-contrast PNG thumbnail (automatically appends ?thumb=1):
+ *   node render_cdp.mjs --html ./scene.html --thumb 2.5 [--check-safe-y 854] --out ./out/thumbnail.png
  *
  *   # Full 1080p 30fps H.264/AAC render:
  *   node render_cdp.mjs --html ./scene.html --audio ./build/audio/master_mix.wav \
@@ -40,10 +40,31 @@ const MIME = {
   ".srt": "text/plain; charset=utf-8",
 };
 
+function printHelp() {
+  console.log(`Usage: node render_cdp.mjs --html <scene.html> [options]
+
+Modes (pick one):
+  --audit <t1,t2,...>     Render multi-beat contact sheet JPG (~3s)
+  --thumb <t_sec>         Render clean PNG thumbnail (appends ?thumb=1)
+  --duration <sec>        Render full MP4 video (default 10s)
+
+Options:
+  --out <path>            Output file path (.jpg / .png / .mp4)
+  --width <px>            Viewport width (default 1920)
+  --height <px>           Viewport height (default 1080)
+  --fps <n>               Frame rate for MP4 render (default 30)
+  --audio <path>          Audio track to mux into MP4
+  --burn-srt <path>       Burn styled SRT captions onto frames
+  --check-safe-y <px>     Fail fast if non-backdrop pixels appear in y >= <px> (on --audit / --thumb)
+  --help, -h              Show this help message`);
+}
+
 function parseArgs(argv) {
   const out = {};
   for (let i = 2; i < argv.length; i++) {
-    if (argv[i].startsWith("--")) {
+    if (argv[i] === "-h" || argv[i] === "--help") {
+      out.help = true;
+    } else if (argv[i].startsWith("--")) {
       const k = argv[i].slice(2);
       out[k] = argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[++i] : true;
     }
@@ -206,10 +227,138 @@ async function runFFmpeg(args) {
   });
 }
 
+async function checkSafeBand(cdp, frameB64, mimeType, t, safeY, width, height) {
+  const hasBackdropFn = await cdp.send("Runtime.evaluate", {
+    expression: "typeof window.renderBackdropAtTime === 'function'",
+    returnByValue: true,
+  });
+  let backdropB64 = null;
+  if (hasBackdropFn.result?.value === true) {
+    const br = await cdp.send("Runtime.evaluate", {
+      expression: `Promise.resolve(window.renderBackdropAtTime(${t}, ${width}, ${height})).then(() => true)`,
+      awaitPromise: true,
+    });
+    if (!br.exceptionDetails) {
+      const shot = await cdp.send("Page.captureScreenshot", {
+        format: mimeType === "image/png" ? "png" : "jpeg",
+        ...(mimeType === "image/png" ? {} : { quality: 92 }),
+      });
+      backdropB64 = shot.data;
+    }
+  }
+
+  const expr = `(async () => {
+    const loadImg = (b64) => new Promise((res, rej) => {
+      const img = new Image();
+      img.onload = () => res(img);
+      img.onerror = rej;
+      img.src = "data:${mimeType};base64," + b64;
+    });
+    const safeY = Math.max(0, Math.min(${height - 1}, ${Math.round(safeY)}));
+    const bandH = ${height} - safeY;
+    if (bandH <= 0) return { ratio: 0, pct: 0, colliding: 0, total: 0, failed: false, skippedWipe: false };
+
+    const c1 = document.createElement("canvas");
+    c1.width = ${width}; c1.height = ${height};
+    const g1 = c1.getContext("2d", { willReadFrequently: true });
+    g1.drawImage(await loadImg(${JSON.stringify(frameB64)}), 0, 0, ${width}, ${height});
+    const d1 = g1.getImageData(0, safeY, ${width}, bandH).data;
+
+    const total = ${width} * bandH;
+    let colliding = 0;
+    let sumR = 0, sumG = 0, sumB = 0, sumSqR = 0, sumSqG = 0, sumSqB = 0;
+
+    if (${JSON.stringify(Boolean(backdropB64))}) {
+      const c2 = document.createElement("canvas");
+      c2.width = ${width}; c2.height = ${height};
+      const g2 = c2.getContext("2d", { willReadFrequently: true });
+      g2.drawImage(await loadImg(${JSON.stringify(backdropB64 || "")}), 0, 0, ${width}, ${height});
+      const d2 = g2.getImageData(0, safeY, ${width}, bandH).data;
+      for (let i = 0; i < d1.length; i += 4) {
+        const dr = Math.abs(d1[i] - d2[i]);
+        const dg = Math.abs(d1[i + 1] - d2[i + 1]);
+        const db = Math.abs(d1[i + 2] - d2[i + 2]);
+        if (Math.max(dr, dg, db) > 18) {
+          colliding++;
+          sumR += d1[i]; sumG += d1[i + 1]; sumB += d1[i + 2];
+          sumSqR += d1[i] * d1[i]; sumSqG += d1[i + 1] * d1[i + 1]; sumSqB += d1[i + 2] * d1[i + 2];
+        }
+      }
+    } else {
+      const median = (arr) => { arr.sort((a, b) => a - b); return arr[arr.length >> 1]; };
+      // Corner fallback median (bottom-left and bottom-right corners)
+      const cR = [], cG = [], cB = [];
+      for (const y of [bandH - 4, bandH - 8, bandH - 12]) {
+        if (y < 0) continue;
+        for (const x of [4, 8, 12, ${width} - 13, ${width} - 9, ${width} - 5]) {
+          const idx = (y * ${width} + x) * 4;
+          cR.push(d1[idx]); cG.push(d1[idx + 1]); cB.push(d1[idx + 2]);
+        }
+      }
+      const fbR = median(cR), fbG = median(cG), fbB = median(cB);
+      const edgeXs = [2, 6, 10, ${width} - 11, ${width} - 7, ${width} - 3];
+
+      for (let y = 0; y < bandH; y++) {
+        const rowOff = y * ${width} * 4;
+        const eR = [], eG = [], eB = [];
+        for (const ex of edgeXs) {
+          const idx = rowOff + ex * 4;
+          eR.push(d1[idx]); eG.push(d1[idx + 1]); eB.push(d1[idx + 2]);
+        }
+        const leftDiff = Math.max(Math.abs(eR[0] - eR[5]), Math.abs(eG[0] - eG[5]), Math.abs(eB[0] - eB[5]));
+        const bgR = leftDiff <= 25 ? median(eR) : fbR;
+        const bgG = leftDiff <= 25 ? median(eG) : fbG;
+        const bgB = leftDiff <= 25 ? median(eB) : fbB;
+
+        for (let x = 12; x < ${width} - 12; x++) {
+          const idx = rowOff + x * 4;
+          const r = d1[idx], g = d1[idx + 1], b = d1[idx + 2];
+          if (Math.max(Math.abs(r - bgR), Math.abs(g - bgG), Math.abs(b - bgB)) > 18) {
+            colliding++;
+            sumR += r; sumG += g; sumB += b;
+            sumSqR += r * r; sumSqG += g * g; sumSqB += b * b;
+          }
+        }
+      }
+    }
+
+    const ratio = colliding / Math.max(1, total);
+    let skippedWipe = false;
+    if (ratio > 0.90 && colliding > 0) {
+      const varR = sumSqR / colliding - Math.pow(sumR / colliding, 2);
+      const varG = sumSqG / colliding - Math.pow(sumG / colliding, 2);
+      const varB = sumSqB / colliding - Math.pow(sumB / colliding, 2);
+      if (Math.max(varR, varG, varB) < 64) skippedWipe = true;
+    }
+    return {
+      ratio,
+      pct: Number((ratio * 100).toFixed(2)),
+      colliding,
+      total,
+      skippedWipe,
+      failed: !skippedWipe && ratio > 0.005,
+    };
+  })()`;
+
+  const res = await cdp.send("Runtime.evaluate", {
+    expression: expr,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (res.exceptionDetails) {
+    throw new Error(`checkSafeBand(t=${t}) failed: ${res.exceptionDetails.exception?.description || res.exceptionDetails.text}`);
+  }
+  return res.result?.value;
+}
+
 async function main() {
   const args = parseArgs(process.argv);
+  if (args.help) {
+    printHelp();
+    process.exit(0);
+  }
   if (!args.html) {
-    console.error("Usage: node render_cdp.mjs --html scene.html [--audit t1,t2 | --thumb t | --duration S --fps 30] --out path");
+    printHelp();
     process.exit(2);
   }
   const htmlPath = path.resolve(args.html);
@@ -217,10 +366,15 @@ async function main() {
   const htmlName = path.basename(htmlPath);
   const width = Number(args.width || 1920);
   const height = Number(args.height || 1080);
+  const safeY = args["check-safe-y"] !== undefined ? Number(args["check-safe-y"]) : null;
+  if (safeY !== null && (Number.isNaN(safeY) || safeY < 0 || safeY >= height)) {
+    throw new Error(`Invalid --check-safe-y value: ${args["check-safe-y"]} (expected 0 <= px < ${height})`);
+  }
 
   const { srv, port } = await startStaticServer(rootDir);
   const { proc, debugPort, userDataDir } = await launchChrome(width, height);
   let cdp;
+  const pageErrors = [];
 
   try {
     const targetsRes = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
@@ -233,7 +387,18 @@ async function main() {
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
     cdp.on("Runtime.exceptionThrown", (p) => {
-      console.error("PAGE EXCEPTION:", p.exceptionDetails?.exception?.description || p.exceptionDetails?.text);
+      const msg = p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || "Unknown page exception";
+      console.error("PAGE EXCEPTION:", msg);
+      pageErrors.push(`pageerror: ${msg}`);
+    });
+    cdp.on("Runtime.consoleAPICalled", (p) => {
+      if (p.type === "error") {
+        const text = (p.args || [])
+          .map((a) => a.value ?? a.description ?? a.unserializableValue ?? a.type)
+          .join(" ");
+        console.error("CONSOLE ERROR:", text);
+        pageErrors.push(`console.error: ${text}`);
+      }
     });
 
     await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -244,14 +409,26 @@ async function main() {
     });
 
     const loaded = new Promise((res) => cdp.on("Page.loadEventFired", res));
-    const url = `http://127.0.0.1:${port}/${htmlName}?w=${width}&h=${height}`;
-    await cdp.send("Page.navigate", { url });
+    const pageUrl = new URL(`http://127.0.0.1:${port}/${encodeURIComponent(htmlName)}`);
+    pageUrl.searchParams.set("w", String(width));
+    pageUrl.searchParams.set("h", String(height));
+    if (args.thumb !== undefined) {
+      pageUrl.searchParams.set("thumb", "1");
+    }
+    await cdp.send("Page.navigate", { url: pageUrl.toString() });
     await loaded;
 
-    await cdp.send("Runtime.evaluate", {
+    const readyRes = await cdp.send("Runtime.evaluate", {
       expression: "Promise.resolve(window.__ASSETS_READY || document.fonts?.ready || true).then(() => true)",
       awaitPromise: true,
     });
+    if (readyRes.exceptionDetails) {
+      const msg = readyRes.exceptionDetails.exception?.description || readyRes.exceptionDetails.text;
+      throw new Error(`__ASSETS_READY rejected: ${msg}`);
+    }
+    if (pageErrors.length) {
+      throw new Error(`Aborted due to ${pageErrors.length} page/console error(s) during load:\n  - ${pageErrors.join("\n  - ")}`);
+    }
 
     const srtCues = args["burn-srt"] ? parseSrtFile(args["burn-srt"]) : null;
     if (srtCues && srtCues.length) {
@@ -289,12 +466,16 @@ async function main() {
     }
 
     const evalRender = async (t) => {
+      const prevErrCount = pageErrors.length;
       const r = await cdp.send("Runtime.evaluate", {
         expression: `Promise.resolve(typeof window.renderAtTime === 'function' ? window.renderAtTime(${t}, ${width}, ${height}) : true).then(() => { if (window.__renderCaptionOverlay) window.__renderCaptionOverlay(${t}); return true; })`,
         awaitPromise: true,
       });
       if (r.exceptionDetails) {
         throw new Error(`renderAtTime(${t}) failed: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
+      }
+      if (pageErrors.length > prevErrCount) {
+        throw new Error(`renderAtTime(${t}) emitted page/console error(s):\n  - ${pageErrors.slice(prevErrCount).join("\n  - ")}`);
       }
     };
 
@@ -305,15 +486,29 @@ async function main() {
       await evalRender(t);
       const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
       fs.writeFileSync(outPng, Buffer.from(data, "base64"));
-      console.log(`THUMBNAIL -> ${outPng} (t=${t}s, ${width}x${height})`);
+      console.log(`THUMBNAIL -> ${outPng} (t=${t}s, ${width}x${height}, thumb=1)`);
+      if (safeY !== null) {
+        const chk = await checkSafeBand(cdp, data, "image/png", t, safeY, width, height);
+        if (chk.failed) {
+          throw new Error(`SAFE-Y GATE FAILED at t=${t}s: ${chk.pct}% (${chk.colliding}/${chk.total}) non-backdrop pixels in y >= ${safeY}`);
+        }
+        console.log(`SAFE-Y CHECK PASS (t=${t}s, y>=${safeY}: ${chk.pct}% non-backdrop)`);
+      }
     } else if (args.audit) {
       const times = String(args.audit).split(",").map((s) => Number(s.trim())).filter((n) => !Number.isNaN(n));
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "explainer-audit-"));
+      const safeFailures = [];
       try {
         for (let i = 0; i < times.length; i++) {
           await evalRender(times[i]);
           const { data } = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 90 });
           fs.writeFileSync(path.join(tmpDir, `f${String(i).padStart(3, "0")}.jpg`), Buffer.from(data, "base64"));
+          if (safeY !== null) {
+            const chk = await checkSafeBand(cdp, data, "image/jpeg", times[i], safeY, width, height);
+            if (chk.failed) {
+              safeFailures.push(`t=${times[i]}s (${chk.pct}% non-backdrop in y >= ${safeY})`);
+            }
+          }
         }
         const cols = Math.min(4, Math.max(1, times.length));
         const rows = Math.ceil(times.length / cols);
@@ -328,6 +523,12 @@ async function main() {
           "-frames:v", "1", "-q:v", "2", outJpg,
         ]);
         console.log(`AUDIT SHEET -> ${outJpg} (${times.length} frames, ${cols}x${rows})`);
+        if (safeY !== null) {
+          if (safeFailures.length) {
+            throw new Error(`SAFE-Y GATE FAILED (y >= ${safeY}):\n  - ${safeFailures.join("\n  - ")}`);
+          }
+          console.log(`SAFE-Y CHECK PASS (${times.length} frames clean in y >= ${safeY})`);
+        }
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
@@ -375,20 +576,25 @@ async function main() {
       console.log(`RENDERED -> ${outMp4} (${width}x${height} @ ${fps}fps, ${total} frames in ${((Date.now() - t0) / 1000).toFixed(1)}s)`);
     }
   } finally {
-    if (cdp) cdp.close();
+    if (cdp) {
+      try { cdp.close(); } catch {}
+    }
+    try { srv.closeAllConnections?.(); } catch {}
+    try { srv.close(); } catch {}
     const exited = new Promise((r) => {
       if (proc.exitCode !== null || proc.killed) return r();
-      const t = setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} r(); }, 2000);
+      const t = setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} r(); }, 1000);
       proc.once("exit", () => { clearTimeout(t); r(); });
       try { proc.kill("SIGTERM"); } catch {}
     });
     await exited;
-    srv.close();
     try { fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
   }
 }
 
-main().catch((err) => {
-  console.error(err.stack || err.message || err);
-  process.exit(1);
-});
+main()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error(err.stack || err.message || err);
+    process.exit(1);
+  });

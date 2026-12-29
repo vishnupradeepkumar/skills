@@ -78,24 +78,28 @@ Once `contracts/` (`design_tokens.json`, `storyboard.json`, `vo_timeline.json`) 
 
 ### Phase 3 — Stitch & Fast Pre-Render Audit
 1. Assemble `scene.html` importing `design_tokens.json`, `vo_timeline.json`, `captions.srt`, and all `scenes/ch_<n>.js` behind a single deterministic `window.renderAtTime(t)` entry point (`window.__ASSETS_READY` resolves when fonts/textures/images finish loading).
-2. Run an instant multi-beat **contact-sheet audit** (~3s) before full rendering using [scripts/render_cdp.mjs](./scripts/render_cdp.mjs):
+   - **`?thumb=1` contract:** `scene.html` MUST read `new URLSearchParams(location.search).get("thumb") === "1"` and hide the top video progress bar and any canvas-drawn captions when active (`render_cdp.mjs --thumb <t>` appends `?thumb=1` automatically).
+   - **Uniform 1:1 crop & no fake notches:** Frame helpers (`drawDesktopFrame`, `drawPhoneFrame`, `crop`) MUST preserve source-to-destination aspect ratio (`sh = Math.round(dh * sw / dw)` or cover-crop), emit `console.error` if `Math.abs((sw / sh) / (dw / dh) - 1) > 0.03`, and NEVER paint fake notches / Dynamic Islands over real captured mobile UI headers.
+2. Run an instant multi-beat **contact-sheet audit + caption-safe band gate** (~3s) before full rendering using [scripts/render_cdp.mjs](./scripts/render_cdp.mjs):
    ```bash
    node ~/.agents/skills/video-explainer/scripts/render_cdp.mjs \
      --html ./scene.html --audit 1.5,8.0,16.0,25.0,35.0,45.0,55.0,62.0 \
-     --out ./build/audit_sheet.jpg
+     --check-safe-y 854 --out ./build/audit_sheet.jpg
    ```
+   `render_cdp.mjs` fails fast on any `console.error` / `pageerror` or non-backdrop foreground pixels colliding with the caption band (`y >= 854` at 1080p).
 3. Visually inspect `audit_sheet.jpg` for clipping, isometric camera seams, contrast, or overflow; fix before burning full render time.
 
 ### Phase 4 — Full Deterministic Render & Adaptive Exports
-1. Render the master `16:9` (`1920x1080`, `30fps` motion graphics or `60fps` UI walkthrough; `3840x2160` if requested):
+1. Render the master `16:9` (`1920x1080`, `30fps` motion graphics or `60fps` UI walkthrough; `3840x2160` if requested) using the exact integer-second duration printed by `audio_pipeline.py --mix` (which pads tail silence to an exact integer second by default for `0.000s` A/V drift; pass `--no-polish-vo` if mixing an already-polished VO stem):
    ```bash
    node ~/.agents/skills/video-explainer/scripts/render_cdp.mjs \
      --html ./scene.html --audio ./build/audio/master_mix.wav \
      --duration <exact_sec> --fps <30|60> --width 1920 --height 1080 \
      --out ./out/master_16x9.mp4
    ```
-2. Render high-contrast `out/thumbnail.png` (`--thumb <t_sec>`).
-3. For **Launch / Hybrid** modes (or on request), also render:
+2. Render high-contrast `out/thumbnail.png` with `--thumb <t_sec>` (`render_cdp.mjs` automatically loads `scene.html?thumb=1` so the progress bar and captions are omitted).
+3. **1:1 Full-Res Patch Inspection Rule:** Before launching any full 1080p MP4 re-render after fixing a visual blocker, render a full-res `--thumb <t>` (plus zoomed crop if near a border/scrim) for every edited timestamp and inspect it directly with an image reader.
+4. For **Launch / Hybrid** modes (or on request), also render:
    - Burned-in silent-autoplay caption version (`out/master_16x9_captioned.mp4`) and platform aspect ratios (`9:16` `1080x1920`, `1:1` `1080x1080` or `4:5` `1080x1350`) using responsive scene layouts (re-framed, never naive center-cropped text).
 
 ### Phase 5 — Three-Reviewer Parallel Release Gate
@@ -123,8 +127,8 @@ python3 ~/.agents/skills/video-explainer/scripts/run_telemetry.py finish \
 
 ## Bundled Scripts (Zero-Dependency on macOS/Linux)
 All scripts run on Node 22+/26+ and Python 3 + `ffmpeg`/`ffprobe` + Chrome (no `npm install` or `puppeteer` required):
-- [scripts/render_cdp.mjs](./scripts/render_cdp.mjs) — Local HTTP server + Chrome DevTools Protocol WebGL/Canvas capture → `FFmpeg` (supports `--audit`, `--thumb`, custom `--width`/`--height`/`--fps`, and `--burn-srt`).
-- [scripts/audio_pipeline.py](./scripts/audio_pipeline.py) — VO EQ/compression/loudnorm, `silencedetect` pause & WPM timeline builder, procedural tactile SFX + sidechain-ducked ambient bed mixer, and loudness verification.
-- [scripts/review_voice_captions.py](./scripts/review_voice_captions.py) — Automated Voice-to-Captions & Audio QA checker (SRT validation, WPM/pause compliance, loudness audit, optional Whisper transcript diff).
+- [scripts/render_cdp.mjs](./scripts/render_cdp.mjs) — Local HTTP server + Chrome DevTools Protocol WebGL/Canvas capture → `FFmpeg` (supports `--audit`, `--thumb` with automatic `?thumb=1`, `--check-safe-y`, console/pageerror fail-fast, custom `--width`/`--height`/`--fps`, and `--burn-srt`).
+- [scripts/audio_pipeline.py](./scripts/audio_pipeline.py) — VO EQ/compression/loudnorm (or `--no-polish-vo`), `silencedetect` pause & WPM timeline builder, procedural tactile SFX + sidechain-ducked ambient bed mixer with exact integer-second / `--pad-to-fps` alignment, and loudness/peak verification.
+- [scripts/review_voice_captions.py](./scripts/review_voice_captions.py) — Automated Voice-to-Captions & Audio QA checker (SRT validation, `--script` parity diff, `--forbid-terms` scan, WPM/pause compliance, broadcast loudness/peak & `--vo-stem` blockers, optional Whisper check).
 - [scripts/review_visual_regression.py](./scripts/review_visual_regression.py) — Automated Visual Regression QA checker (A/V parity, black/frozen frames, motion cadence, contact sheet + 1:1 crops, baseline keyframe diff).
-- [scripts/run_telemetry.py](./scripts/run_telemetry.py) — Before/After wall-clock duration and token-usage tracker across phases, Orca workers (`--orca-dispatch`), and models; emits `reviews/telemetry.json` and `reviews/telemetry_report.md`.
+- [scripts/run_telemetry.py](./scripts/run_telemetry.py) — Before/After wall-clock duration and token-usage tracker across phases, Orca workers (`--orca-dispatch` with `completed_at - dispatched_at` fallback), and models; emits `reviews/telemetry.json` and `reviews/telemetry_report.md`.

@@ -87,21 +87,24 @@ def _find_first_key(obj, keys):
     return None
 
 
-def probe_orca_dispatch(dispatch_id, orca_bin=None):
-    exe = orca_bin or os.environ.get("ORCA_CLI_COMMAND") or shutil.which("orca")
-    if not exe:
-        return {}
-    res = subprocess.run(
-        [exe, "orchestration", "worker-show", "--dispatch", dispatch_id, "--json", "--full"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    if res.returncode != 0:
-        return {"orca_probe_error": res.stderr.strip()[:300]}
+def _parse_iso_ts(val):
+    if not isinstance(val, str) or not val.strip():
+        return None
+    s = val.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
     try:
-        payload = json.loads(res.stdout)
-    except Exception:
+        parsed = dt.datetime.fromisoformat(s)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed
+    except ValueError:
+        return None
+
+
+def extract_orca_metrics(payload):
+    """Extract tokens, cost, and duration (falling back to completed_at - dispatched_at) from an Orca JSON payload."""
+    if not isinstance(payload, (dict, list)):
         return {}
     in_tok = _find_first_key(payload, ["input_tokens", "inputTokens", "prompt_tokens", "promptTokens"])
     out_tok = _find_first_key(payload, ["output_tokens", "outputTokens", "completion_tokens", "completionTokens"])
@@ -112,6 +115,15 @@ def probe_orca_dispatch(dispatch_id, orca_bin=None):
     cost = _find_first_key(payload, ["costUsd", "cost_usd", "totalCostUsd"])
     if dur_s is None and dur_ms is not None:
         dur_s = round(float(dur_ms) / 1000.0, 2)
+    if dur_s is None:
+        t_start = _parse_iso_ts(
+            _find_first_key(payload, ["dispatched_at", "dispatchedAt", "started_at", "startedAt", "created_at", "createdAt"])
+        )
+        t_end = _parse_iso_ts(
+            _find_first_key(payload, ["completed_at", "completedAt", "finished_at", "finishedAt", "ended_at", "endedAt"])
+        )
+        if t_start is not None and t_end is not None:
+            dur_s = round(max(0.0, (t_end - t_start).total_seconds()), 2)
     return {
         "input_tokens": int(in_tok) if in_tok is not None else None,
         "output_tokens": int(out_tok) if out_tok is not None else None,
@@ -122,6 +134,45 @@ def probe_orca_dispatch(dispatch_id, orca_bin=None):
         "duration_s": round(float(dur_s), 2) if dur_s is not None else None,
         "cost_usd": round(float(cost), 4) if cost is not None else None,
     }
+
+
+def _run_orca_json(cmd):
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if res.returncode != 0:
+        return None, res.stderr.strip()[:300]
+    try:
+        return json.loads(res.stdout), None
+    except Exception:
+        return None, "invalid JSON output"
+
+
+def probe_orca_dispatch(dispatch_id, orca_bin=None, task_id=None):
+    exe = orca_bin or os.environ.get("ORCA_CLI_COMMAND") or shutil.which("orca")
+    if not exe:
+        return {}
+    payload, err = _run_orca_json([exe, "orchestration", "worker-show", "--dispatch", dispatch_id, "--json", "--full"])
+    metrics = extract_orca_metrics(payload) if payload is not None else {}
+
+    # Fallback to dispatch-show when worker-show lacks duration or failed
+    if metrics.get("duration_s") is None:
+        inferred_task = task_id or (_find_first_key(payload, ["task_id", "taskId"]) if payload is not None else None)
+        fallback_cmds = [[exe, "orchestration", "dispatch-show", "--dispatch", dispatch_id, "--json"]]
+        if inferred_task:
+            fallback_cmds.append([exe, "orchestration", "dispatch-show", "--task", str(inferred_task), "--json"])
+        for cmd in fallback_cmds:
+            fb_payload, _ = _run_orca_json(cmd)
+            if fb_payload is None:
+                continue
+            fb_metrics = extract_orca_metrics(fb_payload)
+            for k, v in fb_metrics.items():
+                if metrics.get(k) is None and v is not None:
+                    metrics[k] = v
+            if metrics.get("duration_s") is not None:
+                break
+
+    if not metrics and err:
+        return {"orca_probe_error": err}
+    return metrics
 
 
 def probe_video_info(video_path):
@@ -219,7 +270,7 @@ def cmd_phase_end(args):
 
 def cmd_record_worker(args):
     data = load_state(args.file)
-    probed = probe_orca_dispatch(args.orca_dispatch) if args.orca_dispatch else {}
+    probed = probe_orca_dispatch(args.orca_dispatch, task_id=args.orca_task) if args.orca_dispatch else {}
     in_t = args.input_tokens if args.input_tokens is not None else probed.get("input_tokens")
     out_t = args.output_tokens if args.output_tokens is not None else probed.get("output_tokens")
     cache_t = args.cached_tokens if args.cached_tokens is not None else probed.get("cached_tokens")
@@ -438,6 +489,7 @@ def main():
     p_w.add_argument("--model", default="unknown")
     p_w.add_argument("--status", default="PASS")
     p_w.add_argument("--orca-dispatch")
+    p_w.add_argument("--orca-task")
     p_w.add_argument("--duration-s", type=float)
     p_w.add_argument("--input-tokens", type=int)
     p_w.add_argument("--output-tokens", type=int)

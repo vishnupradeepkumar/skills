@@ -44,6 +44,25 @@ def probe_duration(path):
     return float(res.stdout.strip())
 
 
+def probe_loudness(path):
+    """Return volumedetect + EBU R128 integrated LUFS and true peak (dBTP)."""
+    res = subprocess.run(
+        [FFMPEG, "-i", path, "-af", "volumedetect,ebur128=peak=true:framelog=quiet", "-f", "null", "-"],
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    mean_m = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", res.stderr)
+    max_m = re.search(r"max_volume:\s*([-\d.]+)\s*dB", res.stderr)
+    lufs_m = re.search(r"I:\s*([-\d.]+)\s*LUFS", res.stderr)
+    tp_m = re.search(r"True peak:\s*[\r\n]+\s*Peak:\s*([-\d.]+)\s*dBFS", res.stderr)
+    return {
+        "mean_db": float(mean_m.group(1)) if mean_m else None,
+        "max_db": float(max_m.group(1)) if max_m else None,
+        "integrated_lufs": float(lufs_m.group(1)) if lufs_m else None,
+        "true_peak_dbtp": float(tp_m.group(1)) if tp_m else None,
+    }
+
+
 def detect_volume(path):
     res = subprocess.run([FFMPEG, "-i", path, "-af", "volumedetect", "-f", "null", "-"], stderr=subprocess.PIPE, text=True)
     mean_m = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", res.stderr)
@@ -341,51 +360,71 @@ def synth_ambient_bed(duration_s, bpm=104.0):
 def mix_stems(vo_wav, out_dir, duration_s, events, intro_delay_s=0.18, custom_bed=None, already_delayed=False):
     sfx_wav = os.path.join(out_dir, "sfx_stem.wav")
     bed_wav = os.path.join(out_dir, "bed_stem.wav")
+    bed_duck_wav = os.path.join(out_dir, "_bed_ducked_tmp.wav")
     master_wav = os.path.join(out_dir, "master_mix.wav")
 
     write_wav_mono(sfx_wav, synth_sfx_track(duration_s, events))
     if custom_bed:
         run_cmd([
             FFMPEG, "-y", "-v", "error", "-stream_loop", "-1", "-i", custom_bed,
-            "-t", f"{duration_s:.3f}", "-af", "highpass=f=45,lowpass=f=6500,volume=-24dB",
+            "-t", f"{duration_s:.6f}", "-af", "highpass=f=45,lowpass=f=6500,volume=-24dB",
             "-ar", str(SR), "-ac", "1", bed_wav,
         ])
     else:
         write_wav_mono(bed_wav, synth_ambient_bed(duration_s))
 
     delay_ms = 0 if already_delayed else int(round(intro_delay_s * 1000))
-    vo_chain = f"adelay={delay_ms}|{delay_ms},apad=whole_dur={duration_s:.3f}" if delay_ms > 0 else f"apad=whole_dur={duration_s:.3f}"
+    vo_chain = f"adelay={delay_ms}|{delay_ms},apad=whole_dur={duration_s:.6f}" if delay_ms > 0 else f"apad=whole_dur={duration_s:.6f}"
 
     # Sidechain-duck the ambient bed cleanly under speech (-28dB to -35dB under speech)
     fc = (
         f"[0:a]{vo_chain},asplit=2[vo][vo_sc];"
-        f"[1:a]volume=0.85[bed_pre];"
-        f"[bed_pre][vo_sc]sidechaincompress=threshold=0.03:ratio=5:attack=20:release=320:makeup=1[bed_duck];"
-        f"[2:a]apad=whole_dur={duration_s:.3f}[sfx];"
+        f"[1:a]volume=0.85,apad=whole_dur={duration_s:.6f}[bed_pre];"
+        f"[bed_pre][vo_sc]sidechaincompress=threshold=0.03:ratio=5:attack=20:release=320:makeup=1,asplit=2[bed_duck][bed_mon];"
+        f"[2:a]apad=whole_dur={duration_s:.6f}[sfx];"
         f"[vo][bed_duck][sfx]amix=inputs=3:duration=first:normalize=0,alimiter=limit=0.92[out]"
     )
     run_cmd([
         FFMPEG, "-y", "-v", "error",
         "-i", vo_wav, "-i", bed_wav, "-i", sfx_wav,
         "-filter_complex", fc,
-        "-map", "[out]", "-ar", str(SR), "-ac", "2", "-t", f"{duration_s:.3f}", master_wav,
+        "-map", "[out]", "-ar", str(SR), "-ac", "2", "-t", f"{duration_s:.6f}", master_wav,
+        "-map", "[bed_mon]", "-ar", str(SR), "-ac", "1", "-t", f"{duration_s:.6f}", bed_duck_wav,
     ])
+    vo_vol = detect_volume(vo_wav)
+    sfx_vol = detect_volume(sfx_wav)
+    bed_vol = detect_volume(bed_wav)
+    ducked_vol = detect_volume(bed_duck_wav)
+    if os.path.exists(bed_duck_wav):
+        os.remove(bed_duck_wav)
+    master_loud = probe_loudness(master_wav)
+    measured_dur = probe_duration(master_wav)
     return master_wav, {
-        "vo_stem": detect_volume(vo_wav),
-        "sfx_stem": detect_volume(sfx_wav),
-        "bed_stem": detect_volume(bed_wav),
-        "master": detect_volume(master_wav),
+        "duration_s": round(measured_dur, 6),
+        "integrated_lufs": master_loud["integrated_lufs"],
+        "true_peak_dbtp": master_loud["true_peak_dbtp"],
+        "vo_peak_db": vo_vol["max_db"],
+        "sfx_peak_db": sfx_vol["max_db"],
+        "ducked_bed_db": ducked_vol["mean_db"],
+        "vo_stem": vo_vol,
+        "sfx_stem": sfx_vol,
+        "bed_stem": bed_vol,
+        "bed_ducked": ducked_vol,
+        "master": master_loud,
     }
 
 
 def main():
     ap = argparse.ArgumentParser(description="Video Explainer Audio Pipeline")
     ap.add_argument("--vo", help="Input voiceover file (.wav/.mp3/.m4a)")
+    ap.add_argument("--no-polish-vo", action="store_true", help="Skip VO EQ/compression/loudnorm (use an already-polished VO stem as-is)")
     ap.add_argument("--concat-beats", help="JSON manifest of per-beat VO clips + exact pause_after_s")
     ap.add_argument("--out", default="./build/audio", help="Output directory")
     ap.add_argument("--pace", type=float, default=1.0, help="VO tempo multiplier (default 1.0)")
     ap.add_argument("--intro-delay", type=float, default=0.18, help="Intro silence before speech (default 0.18s)")
     ap.add_argument("--tail-pad", type=float, default=1.2, help="Tail hold padding after VO ends (default 1.2s)")
+    ap.add_argument("--pad-to-fps", type=float, default=30.0, help="Align final mix duration to exact frame boundary for this FPS when --no-pad-to-int-sec is used (default 30)")
+    ap.add_argument("--pad-to-int-sec", action=argparse.BooleanOptionalAction, default=True, help="Pad master_mix.wav tail silence to an exact integer second (default on for --mix)")
     ap.add_argument("--analyze", action="store_true", help="Run silencedetect & emit timeline JSON")
     ap.add_argument("--timeline", help="Path to write vo_timeline.json")
     ap.add_argument("--srt", help="Path to write captions.srt (when --concat-beats is used)")
@@ -407,8 +446,18 @@ def main():
             print(f"SRT -> {args.srt}")
     elif args.vo:
         vo_polished = os.path.join(args.out, "vo_polished.wav")
-        vo_dur, vo_vol = polish_vo(args.vo, vo_polished, tempo=args.pace)
-        print(f"VO POLISHED -> {vo_polished} (dur={vo_dur:.3f}s, peak={vo_vol['max_db']} dB, mean={vo_vol['mean_db']} dB)")
+        if args.no_polish_vo:
+            if os.path.abspath(args.vo) != os.path.abspath(vo_polished):
+                if args.vo.lower().endswith(".wav"):
+                    shutil.copyfile(args.vo, vo_polished)
+                else:
+                    run_cmd([FFMPEG, "-y", "-v", "error", "-i", args.vo, "-ar", str(SR), "-ac", "1", vo_polished])
+            vo_dur = probe_duration(vo_polished)
+            vo_vol = detect_volume(vo_polished)
+            print(f"VO PASSTHROUGH (--no-polish-vo) -> {vo_polished} (dur={vo_dur:.3f}s, peak={vo_vol['max_db']} dB, mean={vo_vol['mean_db']} dB)")
+        else:
+            vo_dur, vo_vol = polish_vo(args.vo, vo_polished, tempo=args.pace)
+            print(f"VO POLISHED -> {vo_polished} (dur={vo_dur:.3f}s, peak={vo_vol['max_db']} dB, mean={vo_vol['mean_db']} dB)")
         if args.analyze or args.timeline:
             timeline = analyze_vo_silences(vo_polished, intro_delay_s=args.intro_delay)
     else:
@@ -422,12 +471,26 @@ def main():
 
     if args.mix or args.events:
         events = json.load(open(args.events)) if args.events else []
-        total_dur = (vo_dur if already_delayed else vo_dur + args.intro_delay) + args.tail_pad
+        raw_dur = (vo_dur if already_delayed else vo_dur + args.intro_delay) + args.tail_pad
+        if args.pad_to_int_sec:
+            total_dur = float(math.ceil(raw_dur))
+        elif args.pad_to_fps and args.pad_to_fps > 0:
+            total_dur = math.ceil(raw_dur * args.pad_to_fps) / args.pad_to_fps
+        else:
+            total_dur = raw_dur
         master_wav, levels = mix_stems(
             vo_polished, args.out, total_dur, events,
             intro_delay_s=args.intro_delay, custom_bed=args.bed, already_delayed=already_delayed,
         )
-        print(f"MASTER MIX -> {master_wav} (dur={total_dur:.3f}s)")
+        print(f"MASTER MIX -> {master_wav} (dur={levels['duration_s']:.6f}s)")
+        print(
+            f"MIX SUMMARY: duration_s={levels['duration_s']:.6f}, "
+            f"integrated_lufs={levels['integrated_lufs']}, "
+            f"true_peak_dbtp={levels['true_peak_dbtp']}, "
+            f"vo_peak_db={levels['vo_peak_db']}, "
+            f"sfx_peak_db={levels['sfx_peak_db']}, "
+            f"ducked_bed_db={levels['ducked_bed_db']}"
+        )
         print("LEVELS:", json.dumps(levels))
 
 
